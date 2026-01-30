@@ -1,0 +1,25 @@
+[tool.uv]
+package = true
+
+[project]
+name = "molt-py"
+version = "0.1.0"
+description = "A personal AI assistant framework (Python implementation inspired by OpenClaw)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "websockets>=12.0",
+    "pydantic>=2.0",
+    "aiofiles>=23.0",
+    "python-dotenv>=1.0",
+    "aiohttp>=3.9.0",
+    "httpx>=0.25.0",
+]
+scripts = { molt-py = "moltpy.cli:main" }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["moltpy"]
