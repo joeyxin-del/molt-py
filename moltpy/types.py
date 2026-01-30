@@ -176,7 +176,7 @@ class GatewayConfig(BaseModel):
 
 class AgentConfig(BaseModel):
     """Agent 配置"""
-    model: str = "anthropic/claude-opus-4-5"
+    model: str = "minimax/abab6.5s-chat"
     workspace: str = "./workspace"
     sandboxed: bool = False
     thinking_level: str = "medium"

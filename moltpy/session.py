@@ -26,7 +26,7 @@ class Session:
         key: str,
         kind: SessionKind,
         workspace: str = "./workspace",
-        model: str = "anthropic/claude-opus-4-5",
+        model: str = "minimax/abab6.5s-chat",
         sandboxed: bool = False,
         agent_id: Optional[str] = None,
         label: Optional[str] = None,
@@ -141,7 +141,7 @@ class SessionManager:
         self._sessions: Dict[str, Session] = {}
         self._main_session: Optional[Session] = None
         self._default_workspace = "./workspace"
-        self._default_model = "anthropic/claude-opus-4-5"
+        self._default_model = "minimax/abab6.5s-chat"
         self._initialized = True
     
     # ============ 会话操作 ============

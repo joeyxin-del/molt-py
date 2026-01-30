@@ -10,6 +10,12 @@ import logging
 import time
 from typing import Any, Dict, List, Optional, Set
 from datetime import datetime
+
+# 配置日志级别
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
 from .session import get_session_manager, SessionManager, Session
 from .types import (
     Message, MessageRole, SessionKind, SessionStatus,
@@ -51,9 +57,13 @@ class Gateway:
         self._running = True
         logger.info(f"Starting Gateway on {self.host}:{self.port}")
         
+        # 包装 handler 以兼容不同版本的 websockets
+        async def handler(websocket, path=None):
+            await self._handle_client(websocket, path or "")
+        
         # 配置 WebSocket 服务器，允许所有来源
         async with websockets.serve(
-            self._handle_client,
+            handler,
             self.host,
             self.port,
             ping_interval=20,
@@ -61,8 +71,10 @@ class Gateway:
         ):
             await asyncio.Future()  # 运行直到取消
     
-    async def _handle_client(self, websocket, path):
+    async def _handle_client(self, websocket, path: str = ""):
         """处理客户端连接"""
+        import websockets
+        
         client_id = str(id(websocket))
         self._clients.add(websocket)
         logger.info(f"Client connected: {client_id} from {path}")
@@ -279,7 +291,7 @@ class Gateway:
         session.add_message(assistant_message)
         
         # 处理工具调用
-        if "tool_calls" in response:
+        if "tool_calls" in response and response["tool_calls"]:
             assistant_message.tool_calls = response["tool_calls"]
             for tool_call in response["tool_calls"]:
                 # 执行工具

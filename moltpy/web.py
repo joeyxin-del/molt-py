@@ -306,6 +306,8 @@ class WebServer:
             ws.onopen = () => {
                 statusDiv.classList.remove('disconnected');
                 statusText.textContent = '已连接';
+                sendButton.disabled = false;
+                sendButton.textContent = '发送';
                 console.log('WebSocket connected');
             };
             
@@ -321,6 +323,8 @@ class WebServer:
                 console.error('WebSocket error:', error);
                 statusDiv.classList.add('disconnected');
                 statusText.textContent = '连接错误';
+                sendButton.disabled = false;
+                sendButton.textContent = '发送';
             };
             
             ws.onmessage = (event) => {
@@ -330,6 +334,10 @@ class WebServer:
         }
         
         function handleMessage(data) {
+            // 恢复按钮状态
+            sendButton.disabled = false;
+            sendButton.textContent = '发送';
+            
             if (data.error) {
                 addMessage('assistant', `错误: ${data.error.message || '未知错误'}`);
                 return;
@@ -366,7 +374,18 @@ class WebServer:
         
         function sendMessage() {
             const message = messageInput.value.trim();
-            if (!message || !ws || ws.readyState !== WebSocket.OPEN) {
+            if (!message) {
+                return;
+            }
+            
+            // 检查 WebSocket 连接状态
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                addMessage('assistant', '错误: WebSocket 未连接，请等待连接建立...');
+                statusText.textContent = '连接中...';
+                // 尝试重新连接
+                if (!ws || ws.readyState === WebSocket.CLOSED) {
+                    connect();
+                }
                 return;
             }
             
@@ -384,7 +403,14 @@ class WebServer:
                 }
             };
             
-            ws.send(JSON.stringify(request));
+            try {
+                ws.send(JSON.stringify(request));
+            } catch (error) {
+                console.error('Send error:', error);
+                sendButton.disabled = false;
+                sendButton.textContent = '发送';
+                addMessage('assistant', `错误: 发送消息失败 - ${error.message}`);
+            }
         }
         
         sendButton.addEventListener('click', sendMessage);
@@ -396,13 +422,11 @@ class WebServer:
             }
         });
         
-        ws.addEventListener('message', () => {
-            sendButton.disabled = false;
-            sendButton.textContent = '发送';
-        });
-        
         // 连接 WebSocket
         connect();
+        
+        // 初始化时确保按钮可用
+        sendButton.disabled = false;
     </script>
 </body>
 </html>
