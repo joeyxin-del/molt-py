@@ -377,13 +377,26 @@ class MinimaxProvider(LLMProvider):
                 logger.error(f"No valid messages to send to Minimax API. Original messages: {messages}")
                 return await self._simulate(messages, tools, model)
             
+            # 处理 system 消息：如果第一条是 system，将其内容合并到第一条 user 消息中
+            # 因为 Minimax API 要求第一条消息必须是 user
+            system_content = None
+            if messages_list[0].get("role") == "system":
+                system_content = messages_list[0].get("content", "")
+                messages_list = messages_list[1:]  # 移除 system 消息
+            
             # 确保第一条消息是 user 类型（Minimax v2 API 要求）
-            if messages_list[0].get("role") != "user":
-                logger.warning("First message should be from user, prepending a greeting...")
-                messages_list.insert(0, {
+            if not messages_list or messages_list[0].get("role") != "user":
+                user_msg = {
                     "role": "user",
                     "content": "你好"
-                })
+                }
+                # 如果有 system 内容，合并到 user 消息中
+                if system_content:
+                    user_msg["content"] = system_content + "\n\n" + user_msg["content"]
+                messages_list.insert(0, user_msg)
+            elif system_content:
+                # 如果有 system 内容且第一条是 user，合并到第一条 user 消息中
+                messages_list[0]["content"] = system_content + "\n\n" + messages_list[0]["content"]
             
             # 最终验证：确保所有消息都有有效的 role 和 content
             validated_messages = []

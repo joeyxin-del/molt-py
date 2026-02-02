@@ -67,39 +67,110 @@ class ToolExecutor:
 def create_file_tools(executor: ToolExecutor, workspace: str = "./workspace"):
     """创建文件操作工具"""
     
+    def _resolve_path(path: str, allow_absolute: bool = True) -> str:
+        """解析文件路径，支持绝对路径和相对路径"""
+        # 如果是绝对路径，直接使用
+        if os.path.isabs(path):
+            if not allow_absolute:
+                raise ValueError(f"Absolute paths not allowed: {path}")
+            return os.path.normpath(path)
+        
+        # 相对路径：相对于工作空间
+        safe_path = os.path.normpath(path).lstrip('/').lstrip('\\')
+        # 防止路径遍历攻击
+        if '..' in safe_path or safe_path.startswith('/'):
+            raise ValueError(f"Invalid path: {path}")
+        return os.path.join(workspace, safe_path)
+    
     async def read_file(path: str) -> str:
-        """读取文件"""
-        async with aiofiles.open(os.path.join(workspace, path), 'r', encoding='utf-8') as f:
-            return await f.read()
+        """读取文件内容。支持绝对路径和相对路径（相对于工作空间）"""
+        try:
+            full_path = _resolve_path(path, allow_absolute=True)
+            if not os.path.exists(full_path):
+                return f"Error: File not found: {path}"
+            if not os.path.isfile(full_path):
+                return f"Error: Path is not a file: {path}"
+            
+            # 尝试检测编码
+            try:
+                async with aiofiles.open(full_path, 'r', encoding='utf-8') as f:
+                    return await f.read()
+            except UnicodeDecodeError:
+                # 如果 UTF-8 失败，尝试其他编码
+                async with aiofiles.open(full_path, 'r', encoding='gbk', errors='ignore') as f:
+                    return await f.read()
+        except Exception as e:
+            return f"Error reading file {path}: {str(e)}"
+    
+    async def list_directory(path: str = ".") -> str:
+        """列出目录内容。支持绝对路径和相对路径"""
+        try:
+            if path == "." or path == "":
+                full_path = workspace
+            else:
+                full_path = _resolve_path(path, allow_absolute=True)
+            
+            if not os.path.exists(full_path):
+                return f"Error: Directory not found: {path}"
+            if not os.path.isdir(full_path):
+                return f"Error: Path is not a directory: {path}"
+            
+            items = []
+            try:
+                entries = os.listdir(full_path)
+                for entry in sorted(entries):
+                    entry_path = os.path.join(full_path, entry)
+                    if os.path.isdir(entry_path):
+                        items.append(f"📁 {entry}/")
+                    else:
+                        size = os.path.getsize(entry_path)
+                        items.append(f"📄 {entry} ({size} bytes)")
+            except PermissionError:
+                return f"Error: Permission denied: {path}"
+            
+            if not items:
+                return f"Directory {path} is empty"
+            
+            return f"Contents of {path}:\n" + "\n".join(items)
+        except Exception as e:
+            return f"Error listing directory {path}: {str(e)}"
     
     async def write_file(path: str, content: str) -> str:
-        """写入文件"""
-        # 安全检查：防止路径遍历
-        safe_path = os.path.normpath(path).lstrip('/').lstrip('\\')
-        full_path = os.path.join(workspace, safe_path)
-        
-        # 确保目录存在
-        os.makedirs(os.path.dirname(full_path), exist_ok=True)
-        
-        async with aiofiles.open(full_path, 'w', encoding='utf-8') as f:
-            await f.write(content)
-        return f"File written: {path}"
+        """写入文件。如果路径是绝对路径，直接写入；否则写入到工作空间"""
+        try:
+            full_path = _resolve_path(path, allow_absolute=True)
+            
+            # 确保目录存在
+            os.makedirs(os.path.dirname(full_path), exist_ok=True)
+            
+            async with aiofiles.open(full_path, 'w', encoding='utf-8') as f:
+                await f.write(content)
+            return f"File written successfully: {path}"
+        except Exception as e:
+            return f"Error writing file {path}: {str(e)}"
     
     async def edit_file(path: str, old_text: str, new_text: str) -> str:
-        """编辑文件"""
-        # 读取文件
-        async with aiofiles.open(os.path.join(workspace, path), 'r', encoding='utf-8') as f:
-            content = await f.read()
-        
-        # 替换文本
-        if old_text not in content:
-            raise ValueError(f"Text not found: {old_text}")
-        new_content = content.replace(old_text, new_text)
-        
-        # 写回文件
-        async with aiofiles.open(os.path.join(workspace, path), 'w', encoding='utf-8') as f:
-            await f.write(new_content)
-        return f"File edited: {path}"
+        """编辑文件：查找并替换文本"""
+        try:
+            full_path = _resolve_path(path, allow_absolute=True)
+            if not os.path.exists(full_path):
+                return f"Error: File not found: {path}"
+            
+            # 读取文件
+            async with aiofiles.open(full_path, 'r', encoding='utf-8') as f:
+                content = await f.read()
+            
+            # 替换文本
+            if old_text not in content:
+                return f"Error: Text not found in file: {old_text[:50]}..."
+            new_content = content.replace(old_text, new_text)
+            
+            # 写回文件
+            async with aiofiles.open(full_path, 'w', encoding='utf-8') as f:
+                await f.write(new_content)
+            return f"File edited successfully: {path}"
+        except Exception as e:
+            return f"Error editing file {path}: {str(e)}"
     
     # 注册工具
     executor.register(
@@ -107,9 +178,21 @@ def create_file_tools(executor: ToolExecutor, workspace: str = "./workspace"):
         read_file,
         ToolDefinition(
             name="read",
-            description="Read the contents of a file",
+            description="Read the contents of a file. Supports absolute paths and relative paths (relative to workspace). Example: read('C:/Users/username/Documents/file.txt') or read('file.txt')",
             parameters={
-                "path": ToolParameter(type="string", description="Path to the file to read", required=True)
+                "path": ToolParameter(type="string", description="Path to the file to read (absolute or relative)", required=True)
+            }
+        )
+    )
+    
+    executor.register(
+        "list",
+        list_directory,
+        ToolDefinition(
+            name="list",
+            description="List directory contents. Supports absolute paths and relative paths. Example: list('C:/Users/username/Documents') or list('.')",
+            parameters={
+                "path": ToolParameter(type="string", description="Directory path to list (default: current workspace)", required=False)
             }
         )
     )
@@ -119,9 +202,9 @@ def create_file_tools(executor: ToolExecutor, workspace: str = "./workspace"):
         write_file,
         ToolDefinition(
             name="write",
-            description="Write content to a file. Creates the file if it doesn't exist, overwrites if it does.",
+            description="Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Supports absolute paths.",
             parameters={
-                "path": ToolParameter(type="string", description="Path to the file to write", required=True),
+                "path": ToolParameter(type="string", description="Path to the file to write (absolute or relative)", required=True),
                 "content": ToolParameter(type="string", description="Content to write", required=True)
             }
         )
@@ -132,9 +215,9 @@ def create_file_tools(executor: ToolExecutor, workspace: str = "./workspace"):
         edit_file,
         ToolDefinition(
             name="edit",
-            description="Edit a file by replacing exact text",
+            description="Edit a file by replacing exact text. Supports absolute paths.",
             parameters={
-                "path": ToolParameter(type="string", description="Path to the file", required=True),
+                "path": ToolParameter(type="string", description="Path to the file (absolute or relative)", required=True),
                 "old_text": ToolParameter(type="string", description="Text to find and replace", required=True),
                 "new_text": ToolParameter(type="string", description="New text to replace with", required=True)
             }
