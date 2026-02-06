@@ -67,6 +67,9 @@ class ToolExecutor:
 def create_file_tools(executor: ToolExecutor, workspace: str = "./workspace"):
     """创建文件操作工具"""
     
+    # 确保工作空间目录存在
+    os.makedirs(workspace, exist_ok=True)
+    
     def _resolve_path(path: str, allow_absolute: bool = True) -> str:
         """解析文件路径，支持绝对路径和相对路径"""
         # 如果是绝对路径，直接使用
@@ -80,6 +83,13 @@ def create_file_tools(executor: ToolExecutor, workspace: str = "./workspace"):
         # 防止路径遍历攻击
         if '..' in safe_path or safe_path.startswith('/'):
             raise ValueError(f"Invalid path: {path}")
+        
+        # 如果路径已经以 workspace 开头，不要再加 workspace 前缀
+        # 例如：workspace/file.txt -> workspace/file.txt（不再变成 workspace/workspace/file.txt）
+        workspace_normalized = os.path.normpath(workspace)
+        if safe_path.lower().startswith(workspace_normalized.lower()):
+            return os.path.normpath(safe_path)
+        
         return os.path.join(workspace, safe_path)
     
     async def read_file(path: str) -> str:
@@ -107,6 +117,8 @@ def create_file_tools(executor: ToolExecutor, workspace: str = "./workspace"):
         try:
             if path == "." or path == "":
                 full_path = workspace
+                # 确保工作空间目录存在
+                os.makedirs(workspace, exist_ok=True)
             else:
                 full_path = _resolve_path(path, allow_absolute=True)
             
@@ -178,9 +190,9 @@ def create_file_tools(executor: ToolExecutor, workspace: str = "./workspace"):
         read_file,
         ToolDefinition(
             name="read",
-            description="Read the contents of a file. Supports absolute paths and relative paths (relative to workspace). Example: read('C:/Users/username/Documents/file.txt') or read('file.txt')",
+            description="Read the complete contents of a file. Supports both absolute paths (e.g., C:/Users/username/Documents/file.txt) and relative paths (relative to workspace directory, e.g., file.txt). Use this tool when the user asks you to read, open, or view a file.",
             parameters={
-                "path": ToolParameter(type="string", description="Path to the file to read (absolute or relative)", required=True)
+                "path": ToolParameter(type="string", description="Path to the file to read. Can be absolute or relative to workspace", required=True)
             }
         )
     )
@@ -202,10 +214,10 @@ def create_file_tools(executor: ToolExecutor, workspace: str = "./workspace"):
         write_file,
         ToolDefinition(
             name="write",
-            description="Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Supports absolute paths.",
+            description="Create or overwrite a file with the given content. The file will be created if it doesn't exist, or overwritten if it exists. Supports both absolute paths (e.g., C:/Users/username/file.txt) and relative paths (relative to workspace directory). Use this tool when the user asks you to create, write, or save a file.",
             parameters={
-                "path": ToolParameter(type="string", description="Path to the file to write (absolute or relative)", required=True),
-                "content": ToolParameter(type="string", description="Content to write", required=True)
+                "path": ToolParameter(type="string", description="Path to the file to write. Can be absolute (C:/Users/username/file.txt) or relative (file.txt will be saved in workspace directory)", required=True),
+                "content": ToolParameter(type="string", description="The complete content to write to the file", required=True)
             }
         )
     )

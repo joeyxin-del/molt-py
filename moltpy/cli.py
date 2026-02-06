@@ -12,6 +12,27 @@ from typing import Optional
 from .gateway import Gateway, GatewayConfig
 from .session import get_session_manager, SessionKind
 
+# 导入日志配置（延迟导入，避免循环依赖）
+def _setup_logging():
+    """延迟导入并设置日志"""
+    try:
+        import sys
+        from pathlib import Path
+        # 添加项目根目录到路径
+        project_root = Path(__file__).parent.parent
+        if str(project_root) not in sys.path:
+            sys.path.insert(0, str(project_root))
+        from util.logging_config import setup_default_logging
+        setup_default_logging()
+    except ImportError as e:
+        # 如果 util 模块不可用，使用基本配置
+        import logging
+        logging.basicConfig(
+            level=logging.INFO,
+            format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+        )
+        logging.warning(f"无法加载 util.logging_config，使用基本日志配置: {e}")
+
 
 def create_parser() -> argparse.ArgumentParser:
     """创建 CLI 参数解析器"""
@@ -294,6 +315,9 @@ async def run_tools_command(args):
 
 def main():
     """主入口"""
+    # 初始化日志系统
+    _setup_logging()
+    
     parser = create_parser()
     args = parser.parse_args()
     

@@ -357,14 +357,24 @@ class MinimaxProvider(LLMProvider):
                         "content": content
                     })
                 elif role == "assistant":
-                    messages_list.append({
+                    assistant_msg = {
                         "role": "assistant",
                         "content": content
-                    })
+                    }
+                    # 如果消息包含工具调用，添加 tool_calls 字段
+                    if "tool_calls" in msg and msg["tool_calls"]:
+                        assistant_msg["tool_calls"] = msg["tool_calls"]
+                    messages_list.append(assistant_msg)
                 elif role == "tool":
-                    # tool 消息通常不需要发送，跳过
-                    logger.debug(f"Message {i} is tool message, skipping")
-                    continue
+                    # 工具结果消息必须发送给模型，让模型看到工具执行结果
+                    tool_msg = {
+                        "role": "tool",
+                        "content": content
+                    }
+                    # 添加 tool_call_id（如果存在）
+                    if "tool_call_id" in msg and msg["tool_call_id"]:
+                        tool_msg["tool_call_id"] = msg["tool_call_id"]
+                    messages_list.append(tool_msg)
                 else:
                     # 未知角色，记录警告并跳过
                     logger.warning(f"Message {i}: Unknown role '{role}' (type: {type(msg.get('role'))}), skipping. Full message: {msg}")
@@ -410,7 +420,7 @@ class MinimaxProvider(LLMProvider):
                     continue
                 
                 role = str(role).strip().lower()
-                if role not in ["user", "assistant", "system"]:
+                if role not in ["user", "assistant", "system", "tool"]:
                     logger.error(f"Message {i} has invalid role '{role}': {msg}")
                     continue
                 
@@ -424,10 +434,17 @@ class MinimaxProvider(LLMProvider):
                     logger.warning(f"Message {i} has empty content after strip, skipping: {msg}")
                     continue
                 
-                validated_messages.append({
-                    "role": role,  # 小写：user, assistant, system
+                validated_msg = {
+                    "role": role,  # 小写：user, assistant, system, tool
                     "content": content
-                })
+                }
+                # 如果是工具消息，添加 tool_call_id
+                if role == "tool" and "tool_call_id" in msg:
+                    validated_msg["tool_call_id"] = msg["tool_call_id"]
+                # 如果是助手消息，添加 tool_calls（如果存在）
+                if role == "assistant" and "tool_calls" in msg:
+                    validated_msg["tool_calls"] = msg["tool_calls"]
+                validated_messages.append(validated_msg)
             
             if not validated_messages:
                 logger.error(f"No valid messages after validation. Original messages_list: {messages_list}")
@@ -441,8 +458,24 @@ class MinimaxProvider(LLMProvider):
                     "content": "你好"
                 })
             
-            # 最终检查：确保所有消息格式正确
+            # 处理工具消息：Minimax API 可能不支持 "tool" 角色
+            # 将工具结果转换为 user 消息格式，以便模型能看到工具执行结果
+            final_messages = []
             for i, msg in enumerate(validated_messages):
+                if msg["role"] == "tool":
+                    # 将工具结果转换为 user 消息，格式化为模型可理解的形式
+                    tool_call_id = msg.get("tool_call_id", "")
+                    tool_content = msg.get("content", "")
+                    # 将工具结果作为 user 消息发送，让模型知道工具执行的结果
+                    final_messages.append({
+                        "role": "user",
+                        "content": f"[工具执行结果] {tool_content}"
+                    })
+                else:
+                    final_messages.append(msg)
+            
+            # 最终检查：确保所有消息格式正确
+            for i, msg in enumerate(final_messages):
                 if "role" not in msg or not msg["role"]:
                     raise ValueError(f"Message {i} missing role: {msg}")
                 if msg["role"] not in ["user", "assistant", "system"]:
@@ -461,20 +494,52 @@ class MinimaxProvider(LLMProvider):
             # 根据 Minimax API 文档，某些版本需要这个参数
             payload = {
                 "model": model_name,
-                "messages": validated_messages,
+                "messages": final_messages,
                 "temperature": temperature,
                 "stream": False,
             }
+            
+            # 添加工具定义（如果提供）
+            if tools:
+                # Minimax API v2 使用 OpenAI 兼容的工具格式
+                payload["tools"] = [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": tool["name"],
+                            "description": tool.get("description", ""),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    name: {
+                                        "type": param.get("type", "string"),
+                                        "description": param.get("description", ""),
+                                    }
+                                    for name, param in tool.get("parameters", {}).items()
+                                },
+                                "required": [
+                                    name
+                                    for name, param in tool.get("parameters", {}).items()
+                                    if param.get("required", False)
+                                ],
+                            },
+                        },
+                    }
+                    for tool in tools
+                ]
+                # 设置工具选择策略：auto 表示模型可以自动选择是否使用工具
+                payload["tool_choice"] = "auto"
+                logger.info(f"Added {len(tools)} tools to Minimax API request")
             
             # 尝试添加 bot_setting（某些 Minimax API 版本需要）
             # 如果不需要，API 会忽略它
             # payload["bot_setting"] = [{"bot_name": "AI助手", "content": "你是一个有用的AI助手"}]
             
             # 记录最终 payload 用于调试
-            logger.info(f"Sending to Minimax API: model={model_name}, messages_count={len(validated_messages)}")
+            logger.info(f"Sending to Minimax API: model={model_name}, messages_count={len(final_messages)}, tools_count={len(tools) if tools else 0}")
             
             # 发送前最后验证：确保所有消息都有有效的 role 和 content
-            for i, msg in enumerate(validated_messages):
+            for i, msg in enumerate(final_messages):
                 role = msg.get("role", "")
                 content = msg.get("content", "")
                 if not role or role not in ["user", "assistant", "system"]:
@@ -491,8 +556,43 @@ class MinimaxProvider(LLMProvider):
             logger.info(f"Full payload being sent:\n{payload_str}")
             
             # 发送请求
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                response = await client.post(url, headers=headers, json=payload)
+            # 配置 httpx 客户端，支持代理和更好的错误处理
+            client_config = {
+                "timeout": 60.0,
+                "follow_redirects": True,
+            }
+            
+            # 检查是否有代理环境变量
+            http_proxy = os.getenv("HTTP_PROXY") or os.getenv("http_proxy")
+            https_proxy = os.getenv("HTTPS_PROXY") or os.getenv("https_proxy")
+            if http_proxy or https_proxy:
+                client_config["proxies"] = {}
+                if http_proxy:
+                    client_config["proxies"]["http://"] = http_proxy
+                if https_proxy:
+                    client_config["proxies"]["https://"] = https_proxy
+                logger.info(f"Using proxy: HTTP={http_proxy}, HTTPS={https_proxy}")
+            
+            async with httpx.AsyncClient(**client_config) as client:
+                try:
+                    response = await client.post(url, headers=headers, json=payload)
+                except httpx.ConnectError as e:
+                    error_msg = f"无法连接到 Minimax API ({url})。请检查：\n"
+                    error_msg += f"1. 网络连接是否正常\n"
+                    error_msg += f"2. 是否需要配置代理（设置 HTTP_PROXY/HTTPS_PROXY 环境变量）\n"
+                    error_msg += f"3. 防火墙是否阻止了连接\n"
+                    error_msg += f"4. API 端点是否正确\n"
+                    error_msg += f"原始错误: {str(e)}"
+                    logger.error(error_msg)
+                    raise Exception(error_msg) from e
+                except httpx.TimeoutException as e:
+                    error_msg = f"连接 Minimax API 超时。请检查网络连接或稍后重试。"
+                    logger.error(error_msg)
+                    raise Exception(error_msg) from e
+                except Exception as e:
+                    error_msg = f"连接 Minimax API 时发生错误: {str(e)}"
+                    logger.error(error_msg)
+                    raise Exception(error_msg) from e
                 
                 # 检查响应状态码
                 if response.status_code != 200:
@@ -507,10 +607,11 @@ class MinimaxProvider(LLMProvider):
                     logger.error(f"Minimax API JSON parse error: {e}, response text: {response.text[:500]}")
                     raise Exception(f"Failed to parse API response: {e}")
                 
-                # 记录完整响应用于调试
-                logger.debug(f"Minimax API response: {json.dumps(data, ensure_ascii=False, indent=2)}")
+                # 记录完整响应用于调试（使用 INFO 级别以便查看）
+                logger.info(f"Minimax API response: {json.dumps(data, ensure_ascii=False, indent=2)}")
                 
                 # 检查 Minimax 特定的错误响应
+                # Minimax API 即使 HTTP 200，也可能在 base_resp 中返回错误
                 if "base_resp" in data:
                     base_resp = data["base_resp"]
                     if "status_code" in base_resp and base_resp["status_code"] != 0:
@@ -524,22 +625,37 @@ class MinimaxProvider(LLMProvider):
                             logger.error("可能是消息格式问题，尝试检查每个消息的 sender_type 字段")
                             for i, msg in enumerate(validated_messages):
                                 logger.error(f"Message {i}: {json.dumps(msg, ensure_ascii=False)}")
-                        # 不抛出异常，让后续代码处理错误消息
+                        # 抛出异常，让调用者知道有错误
+                        raise Exception(f"Minimax API returned error: {error_msg} (status_code: {status_code})")
             
             # 解析响应 - Minimax 响应格式
             content = ""
-            tool_calls = None
+            tool_calls = []
             
-            # Minimax 响应格式: {"choices": [{"message": {"content": "..."}}]}
+            # Minimax 响应格式: {"choices": [{"message": {"content": "...", "tool_calls": [...]}}]}
             # 或者: {"reply": "..."}
             if "choices" in data and data["choices"] is not None and len(data["choices"]) > 0:
                 choice = data["choices"][0]
                 if "message" in choice:
                     message = choice["message"]
                     if "content" in message:
-                        content = message["content"]
+                        content = message.get("content", "")
                     elif "text" in message:
-                        content = message["text"]
+                        content = message.get("text", "")
+                    
+                    # 检查是否有工具调用
+                    if "tool_calls" in message and message["tool_calls"]:
+                        logger.info(f"Found {len(message['tool_calls'])} tool calls in response")
+                        for tool_call in message["tool_calls"]:
+                            func_info = tool_call.get("function", {})
+                            tool_name = func_info.get("name", "")
+                            tool_args = func_info.get("arguments", "{}")
+                            logger.info(f"Tool call: {tool_name}, arguments length: {len(tool_args)}")
+                            tool_calls.append({
+                                "id": tool_call.get("id", ""),
+                                "name": tool_name,
+                                "arguments": tool_args,
+                            })
                 elif "text" in choice:
                     content = choice["text"]
                 elif "delta" in choice and "content" in choice["delta"]:
@@ -549,27 +665,34 @@ class MinimaxProvider(LLMProvider):
             if not content:
                 if "reply" in data:
                     content = data["reply"]
-                elif "base_resp" in data and "status_msg" in data["base_resp"]:
-                    # Minimax 错误响应格式
-                    error_msg = data["base_resp"]["status_msg"]
-                    logger.error(f"Minimax API error: {error_msg}")
-                    content = f"[错误] {error_msg}"
                 elif "base_resp" in data:
-                    # 检查是否有其他响应字段
+                    # 检查 base_resp 中的错误状态
                     base_resp = data["base_resp"]
+                    # 只有当 status_code != 0 时才认为是错误
                     if "status_code" in base_resp and base_resp["status_code"] != 0:
                         error_msg = base_resp.get("status_msg", "未知错误")
                         logger.error(f"Minimax API error: {error_msg}")
                         content = f"[错误] {error_msg}"
+                    # 如果 status_code 是 0，说明成功，不需要记录错误
             
-            # 如果仍然没有内容，记录原始响应用于调试
+            # 如果仍然没有内容，但有工具调用，这是正常的（模型选择了工具而不是文本回复）
+            # 注意：tool_calls 中的 arguments 包含实际内容（如 write 工具的 content 参数），
+            # 但 message.content 为空是正常的，因为模型选择了工具调用而不是文本回复
             if not content:
-                logger.warning(f"Minimax API response format unexpected: {data}")
-                content = "[错误] 无法解析 API 响应"
+                if tool_calls:
+                    # 有工具调用但无文本内容，这是正常的
+                    # 实际内容在 tool_calls[].function.arguments 中（如 {"path": "...", "content": "..."}）
+                    content = ""  # 保持为空，让工具调用处理
+                    logger.info(f"Response has {len(tool_calls)} tool calls but no text content - this is normal (content is in tool arguments)")
+                else:
+                    # 既没有内容也没有工具调用，可能是格式问题
+                    logger.warning(f"Minimax API response format unexpected: no content and no tool_calls")
+                    logger.debug(f"Full response data: {json.dumps(data, ensure_ascii=False, indent=2)}")
+                    content = "[错误] 无法解析 API 响应"
             
             return {
                 "content": content or "",
-                "tool_calls": tool_calls,
+                "tool_calls": tool_calls if tool_calls else None,
             }
             
         except Exception as e:

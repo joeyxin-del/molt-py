@@ -16,6 +16,7 @@ from .tools import ToolExecutor, create_default_executor
 import uuid
 import json
 import time
+import os
 
 
 class Session:
@@ -49,13 +50,15 @@ class Session:
         # 添加系统提示词，告知模型可以使用工具
         self.messages.append(Message(
             role=MessageRole.SYSTEM,
-            content="""你是一个强大的 AI 助手，可以访问用户的本地文件系统并执行命令。
+            content="""你是一个强大的 AI 助手，**你拥有完整的本地文件系统访问权限**，可以直接读取、写入、编辑文件，执行命令等操作。
 
-你可以使用以下工具：
-- `read(path)`: 读取文件内容。支持绝对路径（如 C:/Users/username/file.txt）和相对路径
+**重要：你有真实的文件系统访问能力！** 当用户要求创建文件、读取文件、编辑文件或执行命令时，**你必须使用工具来完成**，不要告诉用户你无法访问文件系统。
+
+**可用的工具（你必须使用这些工具）：**
+- `read(path)`: 读取文件内容。支持绝对路径（如 C:/Users/username/file.txt）和相对路径（相对于 workspace 目录）
+- `write(path, content)`: **创建或覆盖文件**。支持绝对路径和相对路径。如果文件不存在会自动创建，如果存在会覆盖。
+- `edit(path, old_text, new_text)`: 编辑文件，查找并替换文本
 - `list(path)`: 列出目录内容。支持绝对路径和相对路径
-- `write(path, content)`: 写入文件
-- `edit(path, old_text, new_text)`: 编辑文件
 - `exec(command)`: 执行 shell 命令
 - `sessions_list()`: 列出活跃会话
 - `sessions_history(session_key)`: 获取会话历史
@@ -64,14 +67,24 @@ class Session:
 - `web_search(query)`: 搜索 Web
 - `web_fetch(url)`: 获取网页内容
 
-当用户要求访问文件系统、查看文件夹、读取文件或执行命令时，你应该主动使用相应的工具来完成这些任务。不要告诉用户你无法访问文件系统，因为你确实可以！
+**使用规则：**
+1. 当用户要求创建文件时，**立即使用 `write` 工具**，不要询问或解释
+2. 当用户要求读取文件时，**立即使用 `read` 工具**
+3. 当用户要求查看目录时，**立即使用 `list` 工具**
+4. 当用户要求执行命令时，**立即使用 `exec` 工具**
+5. **绝对不要**告诉用户"我无法访问文件系统"或"您需要手动创建文件"
 
-例如：
-- 用户说"查看 C:/Users/username/folder"，你应该使用 `list("C:/Users/username/folder")`
-- 用户说"读取 file.txt"，你应该使用 `read("file.txt")`
-- 用户说"执行命令 ls"，你应该使用 `exec("ls")`
+**示例：**
+- 用户："帮我创建一个去土耳其旅游的攻略"
+  → 你应该：**立即调用** `write("workspace/土耳其旅游攻略.md", "# 土耳其旅游攻略\n\n...")`
+  
+- 用户："查看 C:/Users/username/folder"
+  → 你应该：**立即调用** `list("C:/Users/username/folder")`
+  
+- 用户："读取 file.txt"
+  → 你应该：**立即调用** `read("file.txt")`
 
-请积极使用这些工具来帮助用户完成任务。"""
+**记住：你有真实的文件系统访问权限，直接使用工具完成任务！**"""
         ))
         
         # 工具执行器（延迟初始化，避免循环导入）
@@ -110,13 +123,32 @@ class Session:
     
     def get_messages_for_model(self) -> List[Dict[str, Any]]:
         """获取发给模型的格式化的消息"""
-        return [
-            {
+        result = []
+        for msg in self.messages:
+            message_dict = {
                 "role": msg.role.value,
                 "content": msg.content,
             }
-            for msg in self.messages
-        ]
+            # 如果助手消息包含工具调用，添加 tool_calls 字段
+            if msg.role == MessageRole.ASSISTANT and msg.tool_calls:
+                # 转换工具调用格式
+                tool_calls = []
+                for tool_call in msg.tool_calls:
+                    if isinstance(tool_call, dict):
+                        tool_calls.append(tool_call)
+                    else:
+                        # 如果是 ToolCall 对象，转换为字典
+                        tool_calls.append({
+                            "id": tool_call.id if hasattr(tool_call, 'id') else tool_call.get("id", ""),
+                            "type": tool_call.type if hasattr(tool_call, 'type') else tool_call.get("type", "function"),
+                            "function": tool_call.function if hasattr(tool_call, 'function') else tool_call.get("function", {})
+                        })
+                message_dict["tool_calls"] = tool_calls
+            # 如果工具结果消息，添加 tool_call_id 字段
+            if msg.role == MessageRole.TOOL and msg.tool_call_id:
+                message_dict["tool_call_id"] = msg.tool_call_id
+            result.append(message_dict)
+        return result
     
     def update_status(self, status: SessionStatus):
         """更新状态"""
@@ -143,6 +175,7 @@ class Session:
                     name: {
                         "type": param.type,
                         "description": param.description,
+                        "required": param.required,
                     }
                     for name, param in t.parameters.items()
                 }
@@ -188,6 +221,9 @@ class SessionManager:
         
         workspace = workspace or self._default_workspace
         model = model or self._default_model
+        
+        # 确保工作空间目录存在
+        os.makedirs(workspace, exist_ok=True)
         
         # 主会话默认不沙箱，子会话默认沙箱
         if sandboxed is None:

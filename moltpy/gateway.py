@@ -11,16 +11,12 @@ import time
 from typing import Any, Dict, List, Optional, Set
 from datetime import datetime
 
-# 配置日志级别
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
 from .session import get_session_manager, SessionManager, Session
 from .types import (
     Message, MessageRole, SessionKind, SessionStatus,
     InboundMessage, OutboundMessage,
     GatewayConfig, AgentConfig,
+    ToolResult,
 )
 from .tools import ToolExecutor
 from .llm import get_llm_client
@@ -276,46 +272,96 @@ class Gateway:
             content=message,
         ))
         
-        # 调用模型
-        response = await self.llm_client.chat(
-            messages=session.get_messages_for_model(),
-            tools=session.get_tools(),
-            model=model_override or session.model,
-        )
+        # 循环处理工具调用，直到模型返回最终文本回复
+        max_iterations = 10  # 防止无限循环
+        iteration = 0
+        final_response = None
         
-        # 添加助手消息
-        assistant_message = Message(
-            role=MessageRole.ASSISTANT,
-            content=response["content"],
-        )
-        session.add_message(assistant_message)
-        
-        # 处理工具调用
-        if "tool_calls" in response and response["tool_calls"]:
-            assistant_message.tool_calls = response["tool_calls"]
-            for tool_call in response["tool_calls"]:
-                # 执行工具
-                result = await session.execute_tool(
-                    tool_call["name"],
-                    json.loads(tool_call["arguments"]),
-                )
-                
-                # 添加工具结果消息
-                session.add_message(Message(
-                    role=MessageRole.TOOL,
-                    content=result.content,
-                    tool_call_id=tool_call["id"],
-                ))
+        while iteration < max_iterations:
+            iteration += 1
+            logger.info(f"LLM iteration {iteration}")
             
-            # 再次调用模型获取最终响应
+            # 调用模型
             response = await self.llm_client.chat(
                 messages=session.get_messages_for_model(),
                 tools=session.get_tools(),
-                model=session.model,
+                model=model_override or session.model,
             )
+            
+            # 添加助手消息
+            assistant_message = Message(
+                role=MessageRole.ASSISTANT,
+                content=response.get("content", ""),
+            )
+            
+            # 检查是否有工具调用
+            if "tool_calls" in response and response["tool_calls"]:
+                logger.info(f"Processing {len(response['tool_calls'])} tool calls")
+                assistant_message.tool_calls = response["tool_calls"]
+                session.add_message(assistant_message)
+                
+                # 执行所有工具调用
+                for tool_call in response["tool_calls"]:
+                    tool_name = tool_call.get("name", "unknown")
+                    logger.info(f"Executing tool: {tool_name}")
+                    try:
+                        # 解析工具参数
+                        tool_args = json.loads(tool_call["arguments"])
+                        logger.info(f"Tool arguments: {tool_args}")
+                        # 执行工具
+                        result = await session.execute_tool(
+                            tool_name,
+                            tool_args,
+                        )
+                        logger.info(f"Tool {tool_name} executed: success={result.success}")
+                    except json.JSONDecodeError as e:
+                        logger.error(f"Failed to parse tool arguments: {tool_call.get('arguments', '')}")
+                        logger.error(f"JSON decode error: {e}")
+                        # 创建一个错误结果
+                        result = ToolResult(
+                            tool_call_id=tool_call.get("id", ""),
+                            tool_name=tool_call.get("name", ""),
+                            success=False,
+                            content="",
+                            error=f"Failed to parse tool arguments: {str(e)}"
+                        )
+                    except Exception as e:
+                        logger.error(f"Error executing tool {tool_call.get('name', 'unknown')}: {e}")
+                        result = ToolResult(
+                            tool_call_id=tool_call.get("id", ""),
+                            tool_name=tool_call.get("name", ""),
+                            success=False,
+                            content="",
+                            error=str(e)
+                        )
+                    
+                    # 添加工具结果消息
+                    session.add_message(Message(
+                        role=MessageRole.TOOL,
+                        content=result.content,
+                        tool_call_id=tool_call["id"],
+                    ))
+                
+                # 继续循环，让模型基于工具结果生成回复
+                continue
+            else:
+                # 没有工具调用，这是最终回复
+                logger.info("No tool calls, this is the final response")
+                session.add_message(assistant_message)
+                final_response = response
+                break
+        
+        if iteration >= max_iterations:
+            logger.warning(f"Reached max iterations ({max_iterations}), returning last response")
+            if final_response is None:
+                final_response = response
+        
+        # 确保有最终回复
+        if final_response is None:
+            final_response = {"content": ""}
         
         return {
-            "content": response["content"],
+            "content": final_response.get("content", ""),
             "sessionKey": session.key,
         }
     
@@ -432,6 +478,29 @@ async def run_gateway(host: str = "127.0.0.1", port: int = 18789, verbose: bool 
     gateway = Gateway(config)
     await gateway.start()
 
+
+# 在模块级别初始化日志（如果尚未初始化）
+def _init_logging_if_needed():
+    """如果日志尚未配置，则初始化日志"""
+    root_logger = logging.getLogger()
+    if not root_logger.handlers:
+        try:
+            import sys
+            from pathlib import Path
+            # 添加项目根目录到路径
+            project_root = Path(__file__).parent.parent
+            if str(project_root) not in sys.path:
+                sys.path.insert(0, str(project_root))
+            from util.logging_config import setup_default_logging
+            setup_default_logging()
+        except ImportError:
+            # 如果 util 模块不可用，使用基本配置
+            logging.basicConfig(
+                level=logging.INFO,
+                format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+            )
+
+_init_logging_if_needed()
 
 if __name__ == "__main__":
     import sys
