@@ -12,3 +12,8 @@ wheels/
 # Environment variables
 .env
 .env.local
+
+
+logs/
+
+workspace/
